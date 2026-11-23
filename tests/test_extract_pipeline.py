@@ -32,6 +32,7 @@ def injected(monkeypatch):
     calls = []
     mod = types.ModuleType("knotcord.inject")
     mod.render = lambda conn, project: calls.append(project)
+    mod.render_with_home = mod.render
     monkeypatch.setitem(sys.modules, "knotcord.inject", mod)
     return calls
 

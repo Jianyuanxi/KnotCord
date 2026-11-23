@@ -22,11 +22,16 @@ _log_ = _log.get_logger("inject")
 
 HEADER = "翻旧账：内置记忆 → knotcord search/timeline/get → ~/.claude/projects/**/*.jsonl"
 _CLOSE = "</knotcord-context>"
-_KEY_POINTS_MAX = 8
+_KEY_POINTS_MAX = 4  # 要点和开局问题关系最弱（11-23 统计），排最后、只留 4 条
 _REQUEST_MAX = 50
-_DONE_MAX = 60
+_DONE_MAX = 80
+_ASK_MAX = 40
 _KEY_DAYS = 7
-_SESSIONS_DAYS, _SESSIONS_MAX = 7, 3  # 更早的会话靠现状卡和 search 找，不占开局
+# 用户会说"最近那个 XX 的对话"：列近两周最近 6 个会话，带用户原话开头；更早的靠 search
+_SESSIONS_DAYS, _SESSIONS_MAX = 14, 6
+_SESSIONS_HINT = "用户提到“上次/最近那个对话”先对照这里；细节 get S编号，还没提炼的翻 jsonl"
+_CONTINUED = "This session is being continued"
+_CARD_STALE_S = 3 * 86400
 _DUP_RATIO = 0.6  # 一行的汉字二元组有这么多已出现在前面的块里，就算重复，不再列
 _TAIL_CHARS = 80
 PROMOTE_PREFIX = "promote:"  # kv 键 promote:<项目>，由 consolidate.nominate 写
@@ -82,8 +87,9 @@ def _join_val(v) -> str:
     return _one(v)
 
 
-def _card_block(conn, project: str, cfg) -> str:
-    row = conn.execute("SELECT card FROM state_cards WHERE project=? ORDER BY ts DESC, id DESC LIMIT 1",
+def _card_block(conn, project: str, cfg, newest: float = 0) -> str:
+    """newest：本项目最近一次会话活动时间。现状卡比它早 3 天以上没更新，标一句可能过时。"""
+    row = conn.execute("SELECT card, ts FROM state_cards WHERE project=? ORDER BY ts DESC, id DESC LIMIT 1",
                        (project,)).fetchone()
     if row is None:
         return ""
@@ -106,6 +112,8 @@ def _card_block(conn, project: str, cfg) -> str:
             s = _join_val(v)
             if s:
                 lines.append(f"{label}：{s}")
+        if lines and newest and (row["ts"] or 0) < newest - _CARD_STALE_S:
+            lines.insert(0, f"（这张卡 {_md(row['ts'])} 之后没更新，可能过时，以最近会话为准）")
         return ("## 现状\n" + "\n".join(lines) + "\n") if lines else ""
 
     for mi in (None, 3, 2, 1, 0):  # 超过卡的 token 上限：先砍各列表的尾部
@@ -169,20 +177,75 @@ def _flags_block(conn, project: str) -> str:
     return ("## 记忆文件可能过时\n" + "\n".join(shown) + "\n") if shown else ""
 
 
+def _first_prompt(conn, sid: str) -> str:
+    """会话里用户第一句像样的话：用户说"上次那个 XX 的对话"时，多半就是指这句。"""
+    for (body,) in conn.execute("SELECT body FROM events WHERE session_id=? AND kind='prompt' ORDER BY id LIMIT 6",
+                                (sid,)):
+        s = " ".join(str(body or "").split())
+        if len(s) < 4 or s.startswith(("<", "Stop hook", "[Request interrupted")) or _CONTINUED in s:
+            continue
+        return s
+    return ""
+
+
+def _last_activity(conn, project: str, now: float) -> list[tuple[str, float]]:
+    """近 _SESSIONS_DAYS 天本项目的会话，按最后活动时间倒序：总结时间和 sessions.last_seen 取晚的
+    （长会话的总结可能停在几天前，但人昨天还在里面聊）。"""
+    cutoff = now - _SESSIONS_DAYS * 86400
+    return [(r[0], r[1]) for r in conn.execute(
+        "SELECT sid, max(t) FROM (SELECT session_id sid, ts t FROM summaries WHERE project=? AND ts>=? "
+        "UNION ALL SELECT id, last_seen FROM sessions WHERE project=? AND last_seen>=?) "
+        "GROUP BY sid ORDER BY 2 DESC LIMIT ?", (project, cutoff, project, cutoff, _SESSIONS_MAX * 2))]
+
+
 def _sessions_block(conn, project: str, now: float) -> str:
+    lines = []
+    for sid, t in _last_activity(conn, project, now):
+        s = conn.execute("SELECT id, request, completed FROM summaries WHERE session_id=? ORDER BY id DESC LIMIT 1",
+                         (sid,)).fetchone()
+        ask = _first_prompt(conn, sid)
+        topic = _one(ask)[:_ASK_MAX] + ("…" if len(_one(ask)) > _ASK_MAX else "") if ask else ""
+        if s is None:
+            if topic:
+                lines.append(f"{str(sid)[:8]} {_md(t)} 「{topic}」（还没提炼）")
+        else:
+            req = _first_sentence(s["request"], _REQUEST_MAX)
+            done = _first_sentence(s["completed"], _DONE_MAX)
+            head = f"「{topic}」" if topic else req
+            if head or done:
+                lines.append(f"S{s['id']} {_md(t)} {head}" + (f" → {done}" if done else ""))
+        if len(lines) >= _SESSIONS_MAX:
+            break
+    return ("## 最近会话\n" + _SESSIONS_HINT + "\n" + "\n".join(lines) + "\n") if lines else ""
+
+
+_OVERVIEW_DAYS, _OVERVIEW_MAX = 7, 10
+
+
+def _home_key(cfg) -> str:
+    forced = cfg.get("inject.home_project", "")
+    if forced:
+        return str(forced)
+    from pathlib import Path
+    from knotcord.core import project as _project
+    return _project.project_key(str(Path.home()), env={})
+
+
+def _overview_block(conn, project: str, now: float) -> str:
+    """家目录会话常问跨项目的事（整理备忘录、各比赛进度）：每个近 7 天动过的项目一行最新进展。"""
     rows = conn.execute(
-        "SELECT id, ts, request, completed FROM summaries WHERE project=? AND ts>=? AND id IN "
-        "(SELECT max(id) FROM summaries WHERE project=? GROUP BY session_id) "
-        "ORDER BY ts DESC, id DESC LIMIT ?",
-        (project, now - _SESSIONS_DAYS * 86400, project, _SESSIONS_MAX)).fetchall()
+        "SELECT project, max(last_seen) t FROM sessions WHERE last_seen>=? AND project IS NOT NULL AND project!=? "
+        "GROUP BY project ORDER BY t DESC LIMIT ?", (now - _OVERVIEW_DAYS * 86400, project, _OVERVIEW_MAX)).fetchall()
     lines = []
     for r in rows:
-        req = _first_sentence(r["request"], _REQUEST_MAX)
-        done = _first_sentence(r["completed"], _DONE_MAX)
-        if not req and not done:
-            continue
-        lines.append(f"S{r['id']} {_md(r['ts'])} {req}" + (f" → {done}" if done else ""))
-    return ("## 最近会话\n" + "\n".join(lines) + "\n") if lines else ""
+        s = conn.execute("SELECT request, completed FROM summaries WHERE project=? ORDER BY ts DESC, id DESC LIMIT 1",
+                         (r["project"],)).fetchone()
+        text = ""
+        if s is not None:
+            text = _first_sentence(s["completed"], _DONE_MAX) or _first_sentence(s["request"], _REQUEST_MAX)
+        if text:
+            lines.append(f"{_one(r['project'])} {_md(r['t'])} {text}")
+    return ("## 各项目近况（细节 search 时带 project）\n" + "\n".join(lines) + "\n") if lines else ""
 
 
 def _points_block(conn, project: str, now: float, seen: set[str] | None = None) -> str:
@@ -207,14 +270,16 @@ def render(conn, project: str) -> str:
     """按方案书第 4 节顺序重拼注入文本（第 7 项除外），写入 kv 的 inject:<project>，返回文本。"""
     cfg = _config.load()
     now = time.time()
-    card = _card_block(conn, project, cfg)
+    act = _last_activity(conn, project, now)
+    card = _card_block(conn, project, cfg, act[0][1] if act else 0)
     seen = _grams(card)
     unf = _unfinished_block(conn, project, cfg, now, seen)
-    blocks = [
+    blocks = [  # 装不下时靠前的优先：最近会话排第二，保证"上次那个对话"能对上
         card,
+        _overview_block(conn, project, now) if project == _home_key(cfg) else "",
+        _sessions_block(conn, project, now),
         unf,
         _flags_block(conn, project),
-        _sessions_block(conn, project, now),
         _points_block(conn, project, now, seen | _grams(unf)),
     ]
     head = _head(project, now)
@@ -227,6 +292,15 @@ def render(conn, project: str) -> str:
         # 装不下：整块跳过，继续试后面的
     text = (head + "".join(accepted) + _CLOSE) if accepted else ""
     _db.kv_set(conn, f"inject:{project}", text)
+    return text
+
+
+def render_with_home(conn, project: str) -> str:
+    """提炼提交后用：重拼本项目，再顺带重拼家目录的（它的「各项目近况」要跟着别的项目变）。"""
+    text = render(conn, project)
+    home = _home_key(_config.load())
+    if home and home != project:
+        render(conn, home)
     return text
 
 

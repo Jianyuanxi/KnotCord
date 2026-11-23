@@ -45,9 +45,52 @@ def _read_input() -> dict:
     return data if isinstance(data, dict) else {}
 
 
+_FIRST_PROMPT_MAX_BYTES = 100_000  # 补注入只给刚开的会话：记录文件超过这么大就当老会话，不补
+
+
+def _started_marker(sid) -> str | None:
+    if not isinstance(sid, str) or not sid or any(c in sid for c in "\\/:"):
+        return None
+    from knotcord.core import paths
+    if not paths.db_path().exists():
+        return None  # 库还没建：没有记忆可注入，也不凭空建目录
+    return str(paths.tmp_dir() / f"started-{sid}")  # janitor 6 小时后清掉；之后靠记录文件大小判断
+
+
 def _session_start(data: dict) -> None:
+    marker = _started_marker(data.get("session_id"))
+    if marker:  # 告诉 prompt hook：开局 hook 跑过了，不用补
+        try:
+            open(marker, "a").close()
+        except OSError:
+            pass
     if data.get("source") == "resume":  # 保住提示缓存：resume 不注入
         return
+    _emit_inject(data)
+
+
+def _need_first_prompt_inject(data: dict) -> bool:
+    """桌面端有时整个不触发 SessionStart:startup（11-19～23 实测 7 个新会话，连全局开局 hook 也没跑），
+    UserPromptSubmit 照常触发：没见过开局标记、记录文件还很小的会话，第一问时补注入。"""
+    tp = data.get("transcript_path")
+    if _CLIENT != "claude" or not isinstance(tp, str) or not tp:
+        return False
+    try:
+        if os.path.getsize(tp) > _FIRST_PROMPT_MAX_BYTES:
+            return False  # 老会话：多数提问走到这里就返回，不碰 tmp、不连库
+    except OSError:
+        pass  # 文件还没建：就是刚开的会话
+    marker = _started_marker(data.get("session_id"))
+    if not marker or os.path.exists(marker):
+        return False
+    try:
+        open(marker, "a").close()  # 只补一次
+    except OSError:
+        return False
+    return True
+
+
+def _emit_inject(data: dict) -> None:
     from knotcord.core import db, project
     sid = data.get("session_id")
     # Codex：env={} 防止从 Claude Code 终端里启动时带进 CLAUDE_PROJECT_DIR；入库那边也是 env={}，两边才对得上
@@ -76,6 +119,8 @@ def _session_start(data: dict) -> None:
 
 def _prompt(data: dict) -> None:
     """UserPromptSubmit：提问前自动召回。默认关闭——关着时只读配置文件就退出，不 import sqlite3、不连库。"""
+    if _need_first_prompt_inject(data):
+        _emit_inject(data)
     from knotcord.core import config
     cfg = config.load()
     if not cfg.get("recall.enabled", False):

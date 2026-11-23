@@ -52,6 +52,26 @@ def test_session_start_outputs_injection_utf8(conn):
     assert "中文：测试" in out
 
 
+def test_first_prompt_injects_when_startup_hook_never_ran(conn, tmp_path):
+    _, text = _seed(conn)
+    tp = tmp_path / "t.jsonl"
+    tp.write_text('{"type":"queue-operation"}\n', encoding="utf-8")
+    p = {"hook_event_name": "UserPromptSubmit", "session_id": "s-nostart", "cwd": CWD,
+         "transcript_path": str(tp), "prompt": "上次那个对话"}
+    r, _ = run_hook("prompt", p)
+    assert r.returncode == 0 and r.stdout.decode("utf-8") == text + "\n"
+    r, _ = run_hook("prompt", p)  # 只补一次
+    assert r.stdout == b""
+    # 开局 hook 跑过的会话不补
+    run_hook("session-start", {"source": "startup", "session_id": "s-ok", "cwd": CWD})
+    r, _ = run_hook("prompt", dict(p, session_id="s-ok"))
+    assert r.stdout == b""
+    # 记录文件已经很大的老会话不补
+    tp.write_text("x" * 200_000, encoding="utf-8")
+    r, _ = run_hook("prompt", dict(p, session_id="s-old"))
+    assert r.stdout == b""
+
+
 def test_session_start_resume_injects_nothing(conn):
     _seed(conn)
     r, _ = run_hook("session-start", {"source": "resume", "session_id": "s", "cwd": CWD})

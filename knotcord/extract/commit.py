@@ -243,6 +243,6 @@ def _render_inject(conn, project: str) -> None:
     """提交之后重拼注入文本。inject 不存在或抛异常只记日志，不影响已提交的批。"""
     try:
         mod = importlib.import_module("knotcord.inject")
-        mod.render(conn, project)
+        mod.render_with_home(conn, project)
     except Exception as e:
         _log.warning("inject.render 失败 (project=%s): %s: %s", project, type(e).__name__, str(e)[:200])

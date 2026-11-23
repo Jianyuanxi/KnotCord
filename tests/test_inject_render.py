@@ -75,7 +75,7 @@ def test_all_blocks_in_order_and_wrapped(conn, tmp_path):
     assert text.startswith(f'<knotcord-context project="{P}" at="')
     assert text.endswith("</knotcord-context>")
     assert inject.HEADER in text
-    assert _headings(text) == ["## 现状", "## 没做完", "## 记忆文件可能过时", "## 最近会话", "## 要点"]
+    assert _headings(text) == ["## 现状", "## 最近会话", "## 没做完", "## 记忆文件可能过时", "## 要点"]
     assert "目标：做完记忆插件" in text and "下一步：写注入" in text
     assert "迁移脚本没写" in text
     assert "mem.md：里面写的端口已改" in text
@@ -116,7 +116,7 @@ def test_over_budget_block_skipped_whole_later_blocks_still_added(conn, trace_ho
     text = inject.render(conn, P)
     heads = _headings(text)
     assert "## 没做完" not in heads
-    assert heads == ["## 现状", "## 记忆文件可能过时", "## 最近会话", "## 要点"]
+    assert heads == ["## 现状", "## 最近会话", "## 记忆文件可能过时", "## 要点"]
     assert tokens.estimate(text) <= budget
 
 
@@ -194,18 +194,64 @@ def test_flag_for_deleted_file_dropped_and_unresolvable_kept(conn, tmp_path):
     assert [r[0] for r in conn.execute("SELECT file FROM mem_flags ORDER BY file")] == ["other.md", "unknown.md"]
 
 
-def test_sessions_block_latest_summary_per_session_max_3_within_7_days(conn):
+def test_sessions_block_latest_summary_per_session_max_6_within_14_days(conn):
     now = int(time.time())
     _summary(conn, "a", "旧请求", "旧完成", ts=now - 500)
     _summary(conn, "a", "新请求", "新完成", ts=now - 5)
-    for i in range(6):
+    for i in range(8):
         _summary(conn, f"b{i}", f"请求{i}", "", ts=now - 10 * (i + 1))
-    _summary(conn, "old", "八天前的会话", "", ts=now - 8 * DAY)
+    _summary(conn, "old", "十五天前的会话", "", ts=now - 15 * DAY)
     text = inject.render(conn, P)
     assert "旧请求" not in text and "新请求 → 新完成" in text
+    sec = text.split("## 最近会话\n", 1)[1].split("\n## ", 1)[0]
+    assert inject._SESSIONS_HINT in sec
+    assert len([ln for ln in sec.splitlines() if ln.startswith("S")]) == 6
+    assert "十五天前的会话" not in text
+
+
+def test_sessions_block_uses_first_prompt_last_seen_and_lists_unextracted(conn):
+    now = int(time.time())
+    # 长会话：总结停在 5 天前，但昨天还在聊 → 按 last_seen 排到前面
+    _summary(conn, "long", "做立项书", "立项书写完", ts=now - 5 * DAY)
+    _session(conn, "long", last_seen=now - DAY)
+    _event(conn, "long", "prompt", "This session is being continued from a previous conversation")
+    _event(conn, "long", "prompt", "帮我看看大创立项书怎么填")
+    _summary(conn, "mid", "查 PR", "合了 PR 21", ts=now - 2 * DAY)
+    _session(conn, "fresh00000", last_seen=now - 60)
+    _event(conn, "fresh00000", "prompt", "看下实验四要做什么")
+    text = inject.render(conn, P)
     sec = text.split("## 最近会话\n", 1)[1]
-    assert len([ln for ln in sec.splitlines() if ln.startswith("S")]) == 3
-    assert "八天前的会话" not in text
+    lines = [ln for ln in sec.splitlines()[1:] if ln]
+    assert lines[0].startswith("fresh000 ") and "「看下实验四要做什么」（还没提炼）" in lines[0]
+    assert "「帮我看看大创立项书怎么填」 → 立项书写完" in lines[1]
+    assert "查 PR → 合了 PR 21" in lines[2]
+
+
+def test_card_marked_stale_when_sessions_moved_on(conn):
+    now = int(time.time())
+    _card(conn, {"goal": "冲 50 强", "status": "第 241 名"}, ts=now - 10 * DAY)
+    _summary(conn, "x", "提测", "拿到 600 分", ts=now - 60)
+    assert "之后没更新，可能过时" in inject.render(conn, P)
+    _card(conn, {"goal": "冲 50 强", "status": "600 分"}, ts=now)
+    assert "可能过时" not in inject.render(conn, P)
+
+
+def test_home_project_gets_overview_of_other_projects(conn, trace_home):
+    _cfg(trace_home, '[inject]\nhome_project = "home"\n')
+    now = int(time.time())
+    _session(conn, "a1", project="toolA", last_seen=now - 100)
+    _summary(conn, "a1", "修断连", "TUN 断连已修好。顺便", project="toolA", ts=now - 100)
+    _session(conn, "a2", project="oldproj", last_seen=now - 9 * DAY)
+    _summary(conn, "a2", "x", "很久以前", project="oldproj", ts=now - 9 * DAY)
+    _session(conn, "h1", project="home", last_seen=now)
+    _summary(conn, "h1", "整理备忘录", "备忘录建好", project="home", ts=now)
+    text = inject.render(conn, "home")
+    assert "toolA " in text and "TUN 断连已修好" in text and "很久以前" not in text
+    assert "各项目近况" not in inject.render(conn, P)
+    # 别的项目提炼后，家目录的注入跟着重拼
+    _summary(conn, "a3", "加功能", "托盘菜单做完", project="toolA", ts=now + 1)
+    inject.render_with_home(conn, "toolA")
+    assert "托盘菜单做完" in db.kv_get(conn, "inject:home")
 
 
 def test_points_and_unfinished_skip_what_card_already_says(conn):
