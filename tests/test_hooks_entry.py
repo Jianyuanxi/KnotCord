@@ -72,6 +72,23 @@ def test_first_prompt_injects_when_startup_hook_never_ran(conn, tmp_path):
     assert r.stdout == b""
 
 
+def test_startup_killed_mid_inject_leaves_no_marker_so_first_prompt_retries(conn, tmp_path, monkeypatch):
+    """开局 hook 在拼注入途中被自杀定时器杀掉（这里用异常模拟）时不能先写标记，否则第一问不补。"""
+    _seed(conn)
+    import importlib
+    entry = importlib.import_module("knotcord.hooks.entry")
+
+    def boom(*a, **k):
+        raise RuntimeError("模拟被杀")
+    monkeypatch.setattr(inject, "read_for_hook", boom)
+    tp = tmp_path / "t.jsonl"
+    tp.write_text("{}\n", encoding="utf-8")
+    d = {"source": "startup", "session_id": "s-killed", "cwd": CWD, "transcript_path": str(tp)}
+    with pytest.raises(RuntimeError):
+        entry._session_start(d)
+    assert entry._need_first_prompt_inject(d)
+
+
 def test_session_start_resume_injects_nothing(conn):
     _seed(conn)
     r, _ = run_hook("session-start", {"source": "resume", "session_id": "s", "cwd": CWD})

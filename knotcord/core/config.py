@@ -95,7 +95,7 @@ DEFAULTS: dict[str, Any] = {
     "consolidate.title_min_chars": 8,
     "consolidate.stale_days": 90,
     "consolidate.stale_factor": 0.8,
-    "consolidate.promote_min_uses": 5,
+    "consolidate.promote_min_uses": 2,  # 11-20～12-04 实测取用最多的笔记只有 2 次，5 次永远提名不出来
     "consolidate.promote_max": 5,
     "consolidate.promote_cooldown_days": 30,
     "search.related_boost": 1.1,  # 相关项目（projmap）的条目加分，必须小于 search.project_boost，search() 里会截到不超过它

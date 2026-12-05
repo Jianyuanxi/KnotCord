@@ -192,16 +192,18 @@ def test_nominate_threshold_cooldown_and_per_project(conn):
     other = note(conn, "别的项目常用", project="other", use_count=9)
     unf = note(conn, "常用但是没做完", type_="unfinished", use_count=9)
     sup = note(conn, "已取代的常用", state="superseded", use_count=9)
-    out = consolidate.nominate(conn, make_cfg(), now)
+    assert config.DEFAULTS["consolidate.promote_min_uses"] == 2  # 默认：被翻过两次就提名
+    cfg5 = make_cfg(consolidate__promote_min_uses=5)  # 下面用 5 测门槛逻辑
+    out = consolidate.nominate(conn, cfg5, now)
     assert [i["id"] for i in out[P]] == [hot] and [i["id"] for i in out["other"]] == [other]
     assert json.loads(db.kv_get(conn, "promote:" + P))[0] == {"id": hot, "title": "常被取用的坑", "uses": 6}
     assert warm not in [i["id"] for v in out.values() for i in v]
     assert unf not in [i["id"] for v in out.values() for i in v] and sup not in [i["id"] for v in out.values() for i in v]
     # 冷却期内不再提名：上周的清单被换成空
-    out2 = consolidate.nominate(conn, make_cfg(), now + 7 * DAY)
+    out2 = consolidate.nominate(conn, cfg5, now + 7 * DAY)
     assert out2 == {} and db.kv_get(conn, "promote:" + P) is None
     # 冷却期过后又能提名
-    out3 = consolidate.nominate(conn, make_cfg(), now + 31 * DAY)
+    out3 = consolidate.nominate(conn, cfg5, now + 31 * DAY)
     assert [i["id"] for i in out3[P]] == [hot]
 
 

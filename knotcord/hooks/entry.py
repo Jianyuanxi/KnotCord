@@ -16,6 +16,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 KILL_AFTER_S = 1.0          # 模板第 3 条：1 秒自杀定时器
+INJECT_KILL_AFTER_S = 2.5   # 会注入的两个事件（session-start、prompt）放宽到这么久
 DB_BUSY_MS = 400            # 写 pending 时撞锁最多等这么久；SessionStart 是 300
 LAST_MSG_MAX = 20_000       # kv 里存的 last_assistant_message 上限
 
@@ -57,16 +58,22 @@ def _started_marker(sid) -> str | None:
     return str(paths.tmp_dir() / f"started-{sid}")  # janitor 6 小时后清掉；之后靠记录文件大小判断
 
 
-def _session_start(data: dict) -> None:
+def _mark_started(data: dict) -> None:
     marker = _started_marker(data.get("session_id"))
-    if marker:  # 告诉 prompt hook：开局 hook 跑过了，不用补
+    if marker:
         try:
             open(marker, "a").close()
         except OSError:
             pass
+
+
+def _session_start(data: dict) -> None:
     if data.get("source") == "resume":  # 保住提示缓存：resume 不注入
+        _mark_started(data)
         return
-    _emit_inject(data)
+    # 标记在输出之后才写：注入途中被自杀定时器杀掉时没有标记，第一问还能补（12-04 TrayVol 会话就是先写标记后被杀）
+    _emit_inject(data, "session-start")
+    _mark_started(data)
 
 
 def _need_first_prompt_inject(data: dict) -> bool:
@@ -81,16 +88,12 @@ def _need_first_prompt_inject(data: dict) -> bool:
     except OSError:
         pass  # 文件还没建：就是刚开的会话
     marker = _started_marker(data.get("session_id"))
-    if not marker or os.path.exists(marker):
-        return False
-    try:
-        open(marker, "a").close()  # 只补一次
-    except OSError:
-        return False
-    return True
+    return bool(marker) and not os.path.exists(marker)  # 标记由 _prompt 在输出后写，只补一次
 
 
-def _emit_inject(data: dict) -> None:
+def _emit_inject(data: dict, via: str) -> None:
+    import time
+    t0 = time.perf_counter()
     from knotcord.core import db, project
     sid = data.get("session_id")
     # Codex：env={} 防止从 Claude Code 终端里启动时带进 CLAUDE_PROJECT_DIR；入库那边也是 env={}，两边才对得上
@@ -115,12 +118,19 @@ def _emit_inject(data: dict) -> None:
         else:
             sys.stdout.write(text + "\n")
         sys.stdout.flush()
+    try:  # 每个会话一两行：留证据看注入是否真的发出、花了多久（排查漏注入用）
+        from knotcord.core import log
+        log.get_logger("hook").info("注入 via=%s client=%s project=%s session=%s 字数=%d 耗时=%.2fs",
+                                    via, _CLIENT, proj, str(sid)[:8], len(text or ""), time.perf_counter() - t0)
+    except Exception:
+        pass
 
 
 def _prompt(data: dict) -> None:
-    """UserPromptSubmit：提问前自动召回。默认关闭——关着时只读配置文件就退出，不 import sqlite3、不连库。"""
+    """UserPromptSubmit：开局漏注入时第一问补上；提问前自动召回（默认关闭）。"""
     if _need_first_prompt_inject(data):
-        _emit_inject(data)
+        _emit_inject(data, "first-prompt")
+        _mark_started(data)
     from knotcord.core import config
     cfg = config.load()
     if not cfg.get("recall.enabled", False):
@@ -224,6 +234,12 @@ def main(argv=None) -> int:
         handler = _EVENTS.get(argv[0]) if argv else None
         if handler is None:
             return 0
+        if argv[0] in ("session-start", "prompt"):
+            # 注入要连库、拼文本：开会话时机器忙，冷启动可能超过 1 秒。放宽到 2.5 秒（hook 超时 3～5 秒）
+            timer.cancel()
+            timer = threading.Timer(INJECT_KILL_AFTER_S, os._exit, (0,))
+            timer.daemon = True
+            timer.start()
         handler(_read_input())
     except Exception:
         _log_error("hook %s 失败" % (argv[0] if argv else "?"))  # 模板第 4 条：只写日志，不让 Claude Code 看到报错

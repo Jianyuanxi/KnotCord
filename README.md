@@ -37,7 +37,16 @@ hooks/hooks.json  mcp.json  .claude-plugin/  skills/
 
 ## 安装
 
-`hooks/hooks.json` 和 `mcp.json` 里的解释器要写绝对路径（hook 不依赖 PATH）。克隆后先按自己的环境重写：
+在 Claude Code 里用插件市场装（仓库根目录的 `.claude-plugin/marketplace.json` 就是市场清单）：
+
+```
+/plugin marketplace add Jianyuanxi/KnotCord
+/plugin install knotcord@knotcord
+```
+
+注意 `hooks/hooks.json` 和 `mcp.json` 里写死了作者本机的解释器 `D:\Anaconda\python.exe`；你的 Python 不在这个位置时，用下面的本地方式装。
+
+本地方式：`hooks/hooks.json` 和 `mcp.json` 里的解释器要写绝对路径（hook 不依赖 PATH）。克隆后先按自己的环境重写：
 
 ```
 python -I -X utf8 knotcord\boot.py install --apply --python <你的 python.exe 绝对路径>

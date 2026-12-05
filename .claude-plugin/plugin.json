@@ -1,10 +1,11 @@
 {
   "name": "knotcord",
   "version": "0.1.0",
-  "description": "KnotCord（迹）：给 Claude Code 用的本地记忆插件。记录发生过什么，开局注入近况，按需检索旧信息。",
+  "description": "KnotCord（结绳）：给 Claude Code 用的本地记忆插件。记录发生过什么，开局注入近况，按需检索旧信息。",
   "author": {
     "name": "Jianyuanxi"
   },
-  "keywords": ["memory"],
+  "repository": "https://github.com/Jianyuanxi/KnotCord",
+  "keywords": ["memory", "agent-memory", "mcp", "sqlite", "fts5"],
   "mcpServers": "./mcp.json"
 }

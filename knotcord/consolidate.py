@@ -267,7 +267,7 @@ def stale_count(conn, cfg, now: float) -> int:
 
 def nominate(conn, cfg, now: float) -> dict[str, list[dict]]:
     """按项目生成"建议写进记忆文件"清单，写 kv。返回 {项目: [{id, title, uses}]}。"""
-    min_uses = int(cfg.get("consolidate.promote_min_uses", 5))
+    min_uses = int(cfg.get("consolidate.promote_min_uses", 2))
     per_proj = int(cfg.get("consolidate.promote_max", 5))
     cooldown = int(cfg.get("consolidate.promote_cooldown_days", 30)) * _DAY
     try:
