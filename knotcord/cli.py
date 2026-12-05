@@ -55,6 +55,9 @@ def _path_size(p: Path) -> tuple[int, int]:
         return 0, 0
 
 
+PLUGIN_PYTHON = "python"  # 插件 hook / MCP 用的解释器：按名字从 PATH 找，不写死本机路径
+
+
 def _interpreter() -> str:
     """解释器本体（不是 venv 的启动器）。"""
     return getattr(sys, "_base_executable", None) or sys.executable
@@ -416,14 +419,15 @@ def codex_steps(python: str) -> list[str]:
 
 
 def cmd_install(args) -> int:
-    python = args.python or _interpreter()
     if getattr(args, "remove", False) and not getattr(args, "codex", False):
         _out("--remove 要和 --codex 一起用")
         return 1
     if getattr(args, "codex", False):  # 只处理 Codex 那边（~/.codex 的 config.toml 和 hooks.json），不生成插件文件
         from knotcord import codex_setup
-        return codex_setup.run(python, apply=bool(args.apply) and not args.dry_run,
+        return codex_setup.run(args.python or _interpreter(), apply=bool(args.apply) and not args.dry_run,
                                remove=bool(args.remove), out=_out)
+    # 插件文件默认写 PLUGIN_PYTHON（从 PATH 找），从插件市场装到任何电脑都能用；--python 才写死某个解释器
+    python = args.python or PLUGIN_PYTHON
     files = generated_files(python)
     apply = bool(args.apply) and not args.dry_run
     _out(("【执行】" if apply else "【预演，不写任何文件；加 --apply 才会写】") + f" 解释器: {python}")
@@ -437,8 +441,9 @@ def cmd_install(args) -> int:
     venv = paths.home() / "venv"
     _out("")
     _out("接下来需要你手动做的步骤（本命令不会替你做，也不会改 ~/.claude）:")
-    _out(f"  1. 建依赖环境（只用来放第三方包，不用它启动）: \"{python}\" -m venv \"{venv}\"")
-    _out(f"     然后: \"{venv}\\Scripts\\python.exe\" -m pip install mcp numpy onnxruntime tokenizers")
+    _out("  1. （可选，按意思搜才要）装向量依赖: python -m pip install numpy onnxruntime tokenizers，"
+         f"再跑 python -I -X utf8 \"{ROOT}\\knotcord\\boot.py\" fetch-model；"
+         f"也可装进 \"{venv}\" 只放第三方包")
     _out(f"  2. 校验插件格式: claude plugin validate \"{ROOT}\"")
     _out(f"  3. 试跑（只在这一次会话里加载，不注册）: claude --plugin-dir \"{ROOT}\"")
     _out("  4. 迁移旧数据（和 claude-mem 并行跑一周对比，不停用它）: "

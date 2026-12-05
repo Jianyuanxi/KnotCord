@@ -6,16 +6,12 @@ build-backend = "setuptools.build_meta"
 name = "knotcord"
 version = "0.1.0"
 description = "KnotCord: Claude Code 记忆插件（自用）"
-requires-python = ">=3.13"
-# core / hooks 只许标准库；下面这些只在 server、search 等上层用，且在函数里延迟 import
-dependencies = [
-    "mcp",
-    "numpy",
-    "onnxruntime",
-    "tokenizers",
-]
+requires-python = ">=3.11"
+# 核心只用标准库（MCP 协议也是自己实现的），插件装上就能跑；向量检索的依赖可选，缺了自动关闭
+dependencies = []
 
 [project.optional-dependencies]
+vector = ["numpy", "onnxruntime", "tokenizers"]
 dev = ["pytest"]
 
 [tool.setuptools.packages.find]

@@ -2,7 +2,7 @@
   "mcpServers": {
     "knotcord": {
       "type": "stdio",
-      "command": "D:\\Anaconda\\python.exe",
+      "command": "python",
       "args": [
         "-I",
         "-X",

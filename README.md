@@ -4,7 +4,7 @@
 
 它记的是"发生过什么"——做过什么、改了什么、为什么这么定。新会话开头自动注入本项目的近况，需要时可以按关键词搜旧事。
 
-自用项目，只在 Windows + Python 3.13 上跑过。
+自用项目，只支持 Windows；Python 3.11～3.13 都测过。
 
 ## 和同类的区别
 
@@ -44,15 +44,19 @@ hooks/hooks.json  mcp.json  .claude-plugin/  skills/
 /plugin install knotcord@knotcord
 ```
 
-注意 `hooks/hooks.json` 和 `mcp.json` 里写死了作者本机的解释器 `D:\Anaconda\python.exe`；你的 Python 不在这个位置时，用下面的本地方式装。
+装完重开会话就生效，不用改任何文件。前提只有一个：**Windows 上装了 Python 3.11 或更新版本，命令行里输入 `python` 能启动它**（python.org 安装包勾上 "Add python.exe to PATH"、Microsoft Store 版、Anaconda 都行；别让 PATH 里的 `python` 指向某个虚拟环境）。核心功能只用标准库（MCP 协议也是自己实现的），不用 `pip install` 任何东西。
 
-本地方式：`hooks/hooks.json` 和 `mcp.json` 里的解释器要写绝对路径（hook 不依赖 PATH）。克隆后先按自己的环境重写：
+想固定用某个解释器，或者不通过插件市场、直接用克隆下来的目录：
 
 ```
-python -I -X utf8 knotcord\boot.py install --apply --python <你的 python.exe 绝对路径>
+python -I -X utf8 knotcord\boot.py install --apply --python <python.exe 绝对路径>
 ```
 
-然后把仓库目录作为本地插件加进 Claude Code。依赖：`mcp`（必需）；`numpy`、`onnxruntime`、`tokenizers` 给"按意思搜"用，缺任何一个或没下载模型，向量一路就静默关闭，关键词检索照常。
+它会把 `hooks/hooks.json` 和 `mcp.json` 里的 `python` 换成这个路径（不带 `--python` 就写回 `python`）。
+
+可选依赖：`numpy`、`onnxruntime`、`tokenizers` 给"按意思搜"用（`pip install numpy onnxruntime tokenizers`），缺任何一个或没下载模型，向量一路就静默关闭，关键词检索照常。
+
+提炼要用模型：默认 `codex exec`，不可用时走 DeepSeek（见下文「接入 Codex」后面的提炼通道说明）。两个都没有时只记录、不提炼，开局注入只有最近会话。
 
 按意思搜（可选）：
 

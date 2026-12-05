@@ -88,7 +88,10 @@ def test_ingest_enqueues_and_returns_empty(home, server, tmp_path):
     assert time.monotonic() - t0 < 2  # 只入队，不等读文件
 
     def n_events():
-        c = db.connect(readonly=True)
+        try:  # server 不再先导入 mcp 包，响应比 worker 建库快：库还没建出来时当 0 条，继续等
+            c = db.connect(readonly=True)
+        except FileNotFoundError:
+            return 0
         try:
             return c.execute("SELECT count(*) FROM events WHERE session_id='sess-ing'").fetchone()[0]
         finally:

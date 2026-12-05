@@ -57,7 +57,7 @@ def _commit(conn, project, title, ts, tags=("correction",), body="用户原话�
         "summary": {}, "state_card": {}, "memory_conflicts": [], "unfinished_new": [], "unfinished_resolved": []})
     v = validate.validate(validate.parse_model_text(out), n_notes=0, n_unfinished=0, n_events=1)
     eid = conn.execute("INSERT INTO events(session_id, project, ts, uuid, kind) VALUES('s',?,?,?, 'prompt')",
-                       (project, ts, f"u{time.time_ns()}")).lastrowid
+                       (project, ts, f"u{__import__('uuid').uuid4().hex}")).lastrowid
     ctx = PromptCtx(project=project)
     ctx.event_ids, ctx.event_ts = [eid], [ts]
     bid = conn.execute("INSERT INTO batches(session_id, created, status) VALUES('s',?, 'running')", (ts,)).lastrowid

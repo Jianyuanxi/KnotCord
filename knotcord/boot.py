@@ -3,7 +3,8 @@
 -I 会关掉用户 site 和脚本目录，所以这里手工补两样（细则 6.1）：
   1. 插件根目录（让 import knotcord 可用）；
   2. 第三方依赖目录：~/.knotcord/venv/Lib/site-packages（存在才加，放 tokenizers 等补充包），
-     然后始终再追加当前解释器的用户 site（本机的 mcp、onnxruntime 装在那里）。
+     然后始终再追加当前解释器的用户 site（numpy、onnxruntime 等可选依赖可能装在那里）。
+     核心功能（记录、提炼、注入、关键词检索、MCP 协议）只用标准库，缺第三方包照样能跑。
      环境变量 KNOTCORD_EXTRA_SITE 可额外指定一个目录，测试用。
 不走 venv 的 python.exe 启动器：它会多一层进程，退出时杀不干净（细则 1.1）。
 """
@@ -26,7 +27,7 @@ def _setup_path() -> None:
     for c in cands:
         if c and os.path.isdir(c):
             site.addsitedir(c)
-    # 用户 site 始终追加在最后（排在 venv 之后）：本机的 mcp、onnxruntime 装在那里，
+    # 用户 site 始终追加在最后（排在 venv 之后）：可选依赖可能装在那里，
     # venv 里只放 tokenizers 这类补充包；venv 存在也不能把它挤掉
     try:
         us = site.getusersitepackages()

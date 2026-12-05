@@ -199,8 +199,10 @@ def test_manifest_paths_exist_and_hooks_follow_template():
         assert h["input"]["session_id"] == "${session_id}" and h["timeout"] <= 5
     assert "last" in hooks["Stop"][0]["hooks"][0]["input"] and "last" not in hooks["PreCompact"][0]["hooks"][0]["input"]
     mcp, python = _committed()
-    assert Path(python).is_absolute() and python.lower().endswith("python.exe")  # 解释器本体，不是 venv 启动器
-    assert "venv" not in python.lower()
+    # 不写死本机路径：从插件市场装到任何电脑都按名字从 PATH 找解释器
+    assert python == cli.PLUGIN_PYTHON == "python"
+    assert all(h["command"] == "python" for ev in hooks.values() for g in ev for h in g["hooks"]
+               if h["type"] == "command")
     args = mcp["mcpServers"]["knotcord"]["args"]
     assert args[:3] == ["-I", "-X", "utf8"] and args[-1] == "serve"
     assert Path(args[3].replace("${CLAUDE_PLUGIN_ROOT}", str(ROOT))).is_file()

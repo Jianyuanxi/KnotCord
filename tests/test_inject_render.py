@@ -46,7 +46,7 @@ def _session(conn, sid, *, project=P, last_seen=None):
 def _event(conn, sid, kind, body, *, brief=None, tool=None, batch_id=None, uuid=None, ts=None):
     conn.execute(
         "INSERT INTO events(session_id, project, ts, uuid, kind, tool, brief, body, batch_id) VALUES(?,?,?,?,?,?,?,?,?)",
-        (sid, P, ts or int(time.time()), uuid or f"{sid}-{kind}-{body[:6]}-{time.time_ns()}", kind, tool, brief, body, batch_id))
+        (sid, P, ts or int(time.time()), uuid or f"{sid}-{kind}-{body[:6]}-{__import__('uuid').uuid4().hex}", kind, tool, brief, body, batch_id))
     conn.commit()
 
 

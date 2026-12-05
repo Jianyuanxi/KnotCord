@@ -1,6 +1,6 @@
 """stdio MCP server 兼 worker（细则 1.2、2.2、6.3）。
 
-- 工具：search / timeline / get / usage / ingest。主线程（asyncio）只跑协议；检索在 to_thread 里用自己的连接；
+- 工具：search / timeline / get / usage / ingest。主线程只跑协议（标准库实现，见 Protocol）；检索在线程里用自己的连接；
   ingest 只入队、立即返回空串，读 transcript 在 worker 线程做。
 - stdout 只许出现协议消息：启动时把真正的 fd 1 复制一份留给协议层，fd 1 本身指向空设备，
   sys.stdout 换成写日志的对象，任何依赖库乱 print 或 C 层写 stdout 都进不了协议流。
@@ -10,14 +10,12 @@
 
 from __future__ import annotations
 
-import asyncio
 import os
 import re
 import signal
 import sys
 import threading
 import time
-from io import TextIOWrapper
 
 from knotcord import __version__
 from knotcord.core import config, db, lease as _lease, log, proc
@@ -204,10 +202,14 @@ def _clean(v) -> str | None:
 
 # ---------------------------------------------------------------- 工具声明
 
-def _tools(types):
+def _tool(name: str, description: str, inputSchema: dict) -> dict:
+    return {"name": name, "description": description, "inputSchema": inputSchema}
+
+
+def _tools():
     s = {"type": "string"}
     return [
-        types.Tool(
+        _tool(
             name="search",
             description="搜记忆（KnotCord 笔记、总结、提示、内置记忆文件）。每条一行：编号 日期 项目 标题。"
                         "编号前缀 n 笔记 u 没做完 s 总结 p 提示 m 记忆文件。下一步用 timeline 或 get。",
@@ -219,22 +221,22 @@ def _tools(types):
                 "limit": {"type": "integer", "description": "条数，默认 10"},
                 "include_superseded": {"type": "boolean", "description": "含已被取代的旧笔记"},
             }, "required": ["query"]}),
-        types.Tool(
+        _tool(
             name="timeline",
             description="看某条前后同一会话里的提示、笔记、操作。参数 id 是 search 返回的编号。",
             inputSchema={"type": "object", "properties": {
                 "id": s, "before": {"type": "integer"}, "after": {"type": "integer"}}, "required": ["id"]}),
-        types.Tool(
+        _tool(
             name="get",
             description="按编号取全文（可批量）。m 开头的返回文件路径，正文自己 Read。with_source=true 再附原文精简版。",
             inputSchema={"type": "object", "properties": {
                 "ids": {"anyOf": [s, {"type": "array", "items": s}]},
                 "with_source": {"type": "boolean"}}, "required": ["ids"]}),
-        types.Tool(
+        _tool(
             name="usage",
             description="今天的提炼次数、花费、上限和积压。",
             inputSchema={"type": "object", "properties": {}}),
-        types.Tool(
+        _tool(
             name="ingest",
             description="内部用（hook 调）：通知读取某会话的 transcript 增量。立即返回。",
             inputSchema={"type": "object", "properties": {
@@ -245,33 +247,110 @@ def _tools(types):
 _SYNC = {"search": tool_search, "timeline": tool_timeline, "get": tool_get, "usage": tool_usage}
 
 
-def build_server(worker: Worker):
-    from mcp.server.lowlevel import Server
-    import mcp.types as types
+# ---------------------------------------------------------------- MCP 协议（stdio，只用标准库）
+# 不依赖 mcp 包：插件从市场装到别的电脑上时，只要有 Python 就能跑，不用先 pip install。
+# 只实现本插件用到的部分：initialize / ping / tools/list / tools/call，消息是一行一个 JSON-RPC 2.0。
 
-    server = Server("knotcord", version=__version__)
-    tools = _tools(types)
+PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")  # 第一个是首选；客户端要的在列表里就照它
 
-    @server.list_tools()
-    async def _list_tools():
-        return tools
 
-    @server.call_tool()
-    async def _call_tool(name: str, arguments: dict):
-        arguments = arguments or {}
+def _text_result(text: str, is_error: bool = False) -> dict:
+    res: dict = {"content": [{"type": "text", "text": text}]}
+    if is_error:
+        res["isError"] = True
+    return res
+
+
+class Protocol:
+    """收一条消息、回一条消息。tools/call 放到线程里跑（检索可能要几百毫秒，不挡住后面的 ingest）。"""
+
+    def __init__(self, worker: Worker, out) -> None:
+        self.worker = worker
+        self.out = out  # 二进制流
+        self._lock = threading.Lock()
+        self.tools = _tools()
+
+    def send(self, msg: dict) -> None:
+        import json
+        data = (json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8")
+        with self._lock:
+            self.out.write(data)
+            try:
+                self.out.flush()
+            except Exception:
+                pass
+
+    def _reply(self, rid, result=None, error: dict | None = None) -> None:
+        msg: dict = {"jsonrpc": "2.0", "id": rid}
+        if error is not None:
+            msg["error"] = error
+        else:
+            msg["result"] = result if result is not None else {}
+        self.send(msg)
+
+    def call_tool(self, name: str, arguments: dict) -> dict:
         if name == "ingest":  # 5 ms 内返回：只入队
             sid = _clean(arguments.get("session_id"))
             if sid:
-                worker.submit(sid, _clean(arguments.get("transcript_path")), _clean(arguments.get("cwd")),
-                              _clean(arguments.get("last")))
-            return [types.TextContent(type="text", text="")]
+                self.worker.submit(sid, _clean(arguments.get("transcript_path")), _clean(arguments.get("cwd")),
+                                   _clean(arguments.get("last")))
+            return _text_result("")
         fn = _SYNC.get(name)
         if fn is None:
-            raise ValueError(f"没有这个工具: {name}")
-        text = await asyncio.to_thread(fn, arguments)
-        return [types.TextContent(type="text", text=text)]
+            return _text_result(f"没有这个工具: {name}", True)
+        try:
+            return _text_result(fn(arguments))
+        except Exception as e:  # 参数不对、库出错：作为工具错误返回给模型，server 不倒
+            _log.warning("工具 %s 出错: %s", name, e)
+            return _text_result(f"{type(e).__name__}: {e}", True)
 
-    return server
+    def handle(self, msg) -> None:
+        if not isinstance(msg, dict):
+            return
+        method, rid = msg.get("method"), msg.get("id")
+        if not isinstance(method, str):
+            return  # 客户端发来的响应（本 server 不发请求）：忽略
+        if rid is None:
+            return  # 通知（notifications/initialized、cancelled 等）：不用回
+        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+        if method == "initialize":
+            want = params.get("protocolVersion")
+            self._reply(rid, {
+                "protocolVersion": want if want in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": "knotcord", "version": __version__}})
+        elif method == "ping":
+            self._reply(rid, {})
+        elif method == "tools/list":
+            self._reply(rid, {"tools": self.tools})
+        elif method == "tools/call":
+            name = str(params.get("name") or "")
+            args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+            if name == "ingest":
+                self._reply(rid, self.call_tool(name, args))
+            else:
+                threading.Thread(target=lambda: self._reply(rid, self.call_tool(name, args)),
+                                 name=f"tool-{name}", daemon=True).start()
+        else:
+            self._reply(rid, error={"code": -32601, "message": f"Method not found: {method}"})
+
+    def serve(self, inp) -> None:
+        """一直读到 stdin EOF。inp 是二进制流。"""
+        import json
+        for raw in inp:
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line.decode("utf-8", "replace"))
+            except ValueError:
+                self._reply(None, error={"code": -32700, "message": "Parse error"})
+                continue
+            for m in (msg if isinstance(msg, list) else [msg]):
+                try:
+                    self.handle(m)
+                except Exception:
+                    _log.error("处理消息出错", exc_info=True)
 
 
 # ---------------------------------------------------------------- 退出流程
@@ -339,14 +418,6 @@ def _install_signals(shutdown: Shutdown) -> None:
 
 # ---------------------------------------------------------------- 入口
 
-async def _serve(server, proto_out) -> None:
-    import anyio
-    from mcp.server.stdio import stdio_server
-    out = anyio.wrap_file(TextIOWrapper(proto_out, encoding="utf-8", newline="\n", write_through=True))
-    async with stdio_server(stdout=out) as (read_stream, write_stream):
-        await server.run(read_stream, write_stream, server.create_initialization_options())
-
-
 def main() -> int:
     proto_out = protect_stdout()
     cfg = config.load()
@@ -359,9 +430,13 @@ def main() -> int:
         proc.watch_parent(lambda: shutdown("父进程已退出"))
     except Exception as e:
         _log.warning("父进程看门狗没起来，退出只靠 stdin EOF: %s", e)
+    try:  # 先建好库和表：新电脑第一次装时，模型的第一次检索不能撞上"库有了、表还没建"
+        db.connect().close()
+    except Exception as e:
+        _log.warning("启动时建库失败: %s", e)
     worker.start()
     try:
-        asyncio.run(_serve(build_server(worker), proto_out))
+        Protocol(worker, proto_out).serve(sys.stdin.buffer)
         shutdown("stdin 已关闭")
     except BaseException:
         _log.error("server 异常", exc_info=True)

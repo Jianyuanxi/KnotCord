@@ -51,7 +51,7 @@ def note(conn, project, text, *, files=None, ts=T0, state="active"):
 
 def session(conn, project, cwd, sid=None):
     conn.execute("INSERT INTO sessions(id, client, project, cwd) VALUES(?,?,?,?)",
-                 (sid or f"s-{project}-{time.time_ns()}", "claude", project, str(cwd)))
+                 (sid or f"s-{project}-{__import__('uuid').uuid4().hex}", "claude", project, str(cwd)))
 
 
 class World:

@@ -34,7 +34,7 @@ def add_summary(conn, request, completed="", *, project="Span", ts=T0, session="
 
 def add_event(conn, kind, body="", *, tool=None, brief=None, project="Span", ts=T0, session="s1",
               uuid=None, index=False, src_line=None):
-    uuid = uuid or f"u-{kind}-{ts}-{time.time_ns()}"
+    uuid = uuid or f"u-{kind}-{ts}-{__import__('uuid').uuid4().hex}"
     cur = conn.execute("INSERT INTO events(session_id, project, ts, uuid, kind, tool, brief, body, src_line) "
                        "VALUES(?,?,?,?,?,?,?,?,?)", (session, project, ts, uuid, kind, tool, brief, body, src_line))
     if index:
