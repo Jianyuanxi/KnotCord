@@ -185,8 +185,8 @@ def test_committed_manifests_match_generator():
 
 def test_manifest_paths_exist_and_hooks_follow_template():
     hooks = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
-    assert set(hooks) == {"SessionStart", "UserPromptSubmit", "Stop", "PreCompact", "SessionEnd"}
-    for ev in ("SessionStart", "UserPromptSubmit", "SessionEnd"):
+    assert set(hooks) == {"SessionStart", "UserPromptSubmit", "PreToolUse", "Stop", "PreCompact", "SessionEnd"}
+    for ev in ("SessionStart", "UserPromptSubmit", "PreToolUse", "SessionEnd"):
         h = hooks[ev][0]["hooks"][0]
         assert h["type"] == "command" and h["timeout"] <= 5
         assert h["args"][:4] == ["-I", "-S", "-X", "utf8"]  # 细则 6.3：只用标准库，不加载 site

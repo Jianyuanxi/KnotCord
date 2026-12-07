@@ -68,17 +68,92 @@ def _true_name(p: Path) -> str:
     return name
 
 
+_GITDIR_RE = re.compile(r"^gitdir:\s*(.+?)\s*$", re.M)
+_map_cache: dict[str, tuple[float, list[tuple[str, str]]]] = {}
+
+
+def _worktree_main(repo: Path) -> Path:
+    """repo/.git 是文件（git worktree）时，换成主仓库目录：gitdir 指向 <主仓库>/.git/worktrees/<名>。
+    worktree 和主仓库是同一件事，不该各算一个项目（12-07 评测：一个比赛项目被 worktree 拆走了三分之一的记录）。"""
+    g = repo / ".git"
+    try:
+        if not g.is_file():
+            return repo
+        m = _GITDIR_RE.search(g.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return repo
+    if not m:
+        return repo
+    gd = Path(_normalize(m.group(1)))
+    if not gd.is_absolute():
+        gd = (repo / gd).resolve()
+    parts = gd.parts
+    for i in range(len(parts) - 1, 0, -1):
+        if parts[i].lower() == "worktrees" and parts[i - 1].lower() == ".git":
+            main = Path(*parts[:i - 1])
+            return main if (main / ".git").is_dir() else repo  # 主仓库不在了（或是测试里的假路径）就用自己
+    return repo
+
+
+def _map_dirs() -> list[tuple[str, str]]:
+    """用户项目地图（~/CLAUDE.md，可由 projmap.map_file 改）里各行的目录：[(小写正斜杠路径, 项目键)]，按路径从深到浅。
+    读失败返回空表；按文件修改时间缓存。"""
+    try:
+        from knotcord.core import config
+        v = str(config.load().get("projmap.map_file", "") or "").strip()
+        mp = Path(v).expanduser() if v else Path(os.path.expanduser("~")) / "CLAUDE.md"
+        mt = mp.stat().st_mtime
+    except Exception:
+        return []
+    hit = _map_cache.get(str(mp))
+    if hit and hit[0] == mt:
+        return hit[1]
+    out: list[tuple[str, str]] = []
+    try:
+        from knotcord import projmap  # 延迟 import：projmap 也 import 本模块
+        for row in projmap.parse_map(mp.read_text(encoding="utf-8-sig", errors="replace")):
+            p = projmap._resolve_path(row.path_cell, row.base)
+            if p:
+                out.append((p.lower().rstrip("/"), _true_name(Path(p))))
+    except Exception:
+        out = []
+    out.sort(key=lambda x: -len(x[0]))
+    _map_cache[str(mp)] = (mt, out)
+    return out
+
+
+def _map_owner(d: Path) -> str | None:
+    """d 等于或落在地图里某个项目目录下：返回那个项目的键（最深的那个）。家目录、磁盘根不算。"""
+    s = str(d).replace("\\", "/").lower().rstrip("/")
+    for root, key in _map_dirs():
+        if s == root or s.startswith(root + "/"):
+            return key
+    return None
+
+
+def _resolve(d: Path) -> str:
+    """目录 → 项目键：先认用户地图（子目录、子仓库都归到地图里那一行），再认 git 仓库（worktree 归到主仓库）。"""
+    owner = _map_owner(d)
+    if owner:
+        return owner
+    return _true_name(d)
+
+
 def project_key(cwd: str, env: Mapping | None = None) -> str:
     env = os.environ if env is None else env
     forced = env.get("CLAUDE_PROJECT_DIR")
     if forced:
-        return _true_name(Path(_normalize(forced)))
+        p = Path(_normalize(forced))
+        return _resolve(_worktree_main(p) if (p / ".git").exists() else p)
     start = Path(_normalize(cwd)) if cwd else Path.cwd()
+    owner = _map_owner(start)
+    if owner:
+        return owner
     cur = start
     for _ in range(64):  # 防御：不会有这么深的目录
         try:
             if (cur / ".git").exists():  # 目录或文件（worktree）都算
-                return _true_name(cur)
+                return _resolve(_worktree_main(cur))
         except OSError:
             pass
         if cur.parent == cur:

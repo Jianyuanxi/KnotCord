@@ -373,6 +373,9 @@ def hooks_json(python: str) -> dict:
             "SessionStart": [{"matcher": "startup|clear|compact", "hooks": [_hook_cmd(python, "session-start")]}],
             # 提问前召回：默认关（recall.enabled），关着时 hook 只读配置就退出；timeout 比 SessionStart 更紧
             "UserPromptSubmit": [{"hooks": [_hook_cmd(python, "prompt", timeout=3)]}],
+            # 第一次读写某个文件时附上它以前的坑、修复、决定（filectx.enabled）
+            "PreToolUse": [{"matcher": "Read|Edit|Write|MultiEdit|NotebookEdit",
+                            "hooks": [_hook_cmd(python, "pre-tool", timeout=2)]}],
             "Stop": [{"hooks": [_hook_ingest(True)]}],
             "PreCompact": [{"hooks": [_hook_ingest(False)]}],
             "SessionEnd": [{"hooks": [_hook_cmd(python, "session-end")]}],

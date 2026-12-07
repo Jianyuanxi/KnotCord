@@ -142,6 +142,21 @@ def _prompt(data: dict) -> None:
         sys.stdout.flush()
 
 
+def _pre_tool(data: dict) -> None:
+    """PreToolUse（读写文件）：第一次碰某个文件时附上它以前的坑、修复、决定（filectx.enabled，默认开）。"""
+    from knotcord.core import config
+    cfg = config.load()
+    if not cfg.get("filectx.enabled", True):
+        return
+    from knotcord import filectx
+    text = filectx.run(data, cfg)
+    if text:
+        import json
+        sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                                            "additionalContext": text}}, ensure_ascii=True) + "\n")
+        sys.stdout.flush()
+
+
 def _enqueue(data: dict, reason: str, *, keep_last_msg: bool = False) -> None:
     from knotcord.core import db
     sid = data.get("session_id")
@@ -190,8 +205,9 @@ def _session_end(data: dict) -> None:
     try:  # 召回的会话内去重状态文件：会话结束就删（没开召回时文件不存在，unlink 失败即忽略）
         sid = data.get("session_id")
         if isinstance(sid, str) and sid:
-            from knotcord import recall
+            from knotcord import filectx, recall
             recall.forget(sid)
+            filectx.forget(sid)
     except Exception:
         _log_error("session-end 清理召回状态失败")
     from knotcord.core import proc
@@ -212,6 +228,7 @@ _EVENTS = {
     "session-end": _session_end,
     "stop": _stop,
     "pre-compact": _pre_compact,
+    "pre-tool": _pre_tool,
 }
 
 

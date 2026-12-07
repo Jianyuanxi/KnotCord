@@ -123,6 +123,50 @@ def _line(src, sid, project, ts, d) -> str:
     return f"m{sid} {proj} memfile {_one(d['name'], 60)}：{_one(d['description'])}"
 
 
+from knotcord.core.textmatch import overlap as _overlap  # noqa: E402
+
+
+def _reweight(conn, items: list[tuple], cfg) -> list[tuple]:
+    """按来源调权（12-07 评测）：
+    - 用户提问原话（p）信息量低，常把"同一句话"搜回来：× search.prompt_weight（默认 0.6）；
+    - 纠错笔记（tags 含 correction，"错在哪 → 应该怎样"）是踩过的坑：× search.correction_weight（默认 1.3）；
+    - 同项目里有更新的纠错笔记命中时，比它旧的总结和发现降权 × search.stale_weight（默认 0.6）：
+      总结没有"已被取代"标记，"400k 无出处"这种被纠正过的旧结论曾排第一。"""
+    pw = float(cfg.get("search.prompt_weight", 0.6))
+    cw = float(cfg.get("search.correction_weight", 1.3))
+    sw = float(cfg.get("search.stale_weight", 0.6))
+    uw = float(cfg.get("search.old_unfinished_weight", 0.5))
+    old_cut = time.time() - int(cfg.get("search.old_unfinished_days", 30)) * 86400
+    note_ids = [x[3] for x in items if x[2] == "note"]
+    sum_ids = [x[3] for x in items if x[2] == "summary"]
+    info: dict[int, tuple] = {}
+    for part in _chunked(note_ids):
+        for r in conn.execute(f"SELECT id, type, tags, title FROM notes WHERE id IN ({_in(part)})", part):
+            info[r[0]] = (r[1], r[2] or "", r[3] or "")
+    stitle: dict[int, str] = {}
+    for part in _chunked(sum_ids):
+        for r in conn.execute(f"SELECT id, request FROM summaries WHERE id IN ({_in(part)})", part):
+            stitle[r[0]] = r[1] or ""
+    fixes: dict[str, list[tuple]] = {}  # 项目 -> [(纠错笔记时间, 标题)]
+    for sc, t, src, sid, proj, ts in items:
+        if src == "note" and "correction" in info.get(sid, ("", "", ""))[1]:
+            fixes.setdefault(proj, []).append((ts or 0, info[sid][2]))
+    out = []
+    for sc, t, src, sid, proj, ts in items:
+        typ, tags, title = info.get(sid, ("", "", "")) if src == "note" else ("", "", stitle.get(sid, ""))
+        if src == "prompt":
+            sc *= pw
+        elif src == "note" and "correction" in tags:
+            sc *= cw
+        if (src == "summary" or typ == "discovery") and "correction" not in tags and any(
+                (ts or 0) < fts and _overlap(title, ftitle) for fts, ftitle in fixes.get(proj, ())):
+            sc *= sw
+        if typ == "unfinished" and (ts or 0) < old_cut:  # 一个月前的"尚未…"多半早做完了，别排到前面误导
+            sc *= uw
+        out.append((sc, t, src, sid, proj, ts))
+    return out
+
+
 def search(conn, query: str, *, project: str | None = None, current_project: str | None = None,
            since: int | None = None, until: int | None = None, limit: int = 10,
            include_superseded: bool = False) -> str:
@@ -189,6 +233,8 @@ def search(conn, query: str, *, project: str | None = None, current_project: str
         if src == "note":
             sc *= stale.get(sid, 1.0)
         items.append((sc, ts or 0, src, sid, proj, ts))
+
+    items = _reweight(conn, items, cfg)
 
     if not items and len(query) == 1 and _HAN_RE.match(query):
         for src, sid, proj, ts in _like_hits(conn, query, project, include_superseded):

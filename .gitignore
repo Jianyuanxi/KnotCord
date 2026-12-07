@@ -11,3 +11,5 @@ research_notes/
 CLAUDE.md
 CLAUDE.local.md
 .archify/
+# 评测用例是用户的真实提问
+tools/eval/

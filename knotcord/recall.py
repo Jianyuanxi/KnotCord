@@ -209,6 +209,14 @@ def find(conn, prompt: str, project: str | None, skip: set[str], cfg) -> list[di
             sums[r["id"]] = r
     min_score = float(cfg.get("recall.min_score", 5.0))
     min_cov = float(cfg.get("recall.min_coverage", 0.2))
+    # 命中里有更新的纠错笔记时，比它旧的总结、发现多半已被纠正：降权后再过门槛（12-07："400k 无出处"那条旧总结）
+    fixes: list[tuple] = []
+    if note_ids:
+        fixes = [(r[0] or 0, r[1] or "") for r in conn.execute(
+            "SELECT ts, title FROM notes WHERE state='active' AND tags LIKE ? AND id IN (%s)"
+            % ",".join("?" * len(note_ids)), ["%correction%", *note_ids])]
+    from knotcord.core.textmatch import overlap as _overlap
+    stale_w = float(cfg.get("search.stale_weight", 0.6))
     out: list[dict] = []
     for r in rows:
         if r["src"] == "note":
@@ -228,12 +236,57 @@ def find(conn, prompt: str, project: str | None, skip: set[str], cfg) -> list[di
         if key in skip:
             continue
         score, cov, best = relevance(terms, title, body)
+        if kind in ("summary", "discovery") and any((ts or 0) < ft and _overlap(title, fti) for ft, fti in fixes):
+            score *= stale_w
         # 只靠一堆零碎的两字词凑分不算相关：至少要有一处 3 字以上的连续命中或一个英文词命中
         if score < min_score or cov < min_cov or best < 3:
             continue
         out.append({"key": key, "score": score, "ts": ts or 0,
                     "line": f"{key} {_md(ts)} {kind} {title[:_LINE_TITLE]}"})
     out.sort(key=lambda x: (-x["score"], -x["ts"]))
+    return out
+
+
+# 用户明说在问以前的事（12-07 评测：这类提问 46 次里 38 次 agent 前三步没查历史；口语化的提问关键词路径找不到）
+_CUE = re.compile(r"之前|上次|以前|还记得|记得吗|那次|前几天|昨天|上周|前面(说|提|遇到|做)|"
+                  r"我们(讨论|聊|说|做|定|试)过|问过你|你(记录|记下|写|说)的|原来那个|老早")
+
+
+def has_cue(prompt: str) -> bool:
+    return bool(_CUE.search(prompt or ""))
+
+
+def _add_optional_paths() -> None:
+    """hook 用 -I -S 起，看不到装在解释器里的 numpy、onnxruntime：只在要走向量时补上（和 boot.py 同一套目录）。"""
+    import site
+    import sys
+    import sysconfig
+    for c in (str(_paths.home() / "venv" / "Lib" / "site-packages"), sysconfig.get_paths().get("purelib"),
+              site.getusersitepackages() if hasattr(site, "getusersitepackages") else None):
+        if c and os.path.isdir(c) and c not in sys.path:
+            site.addsitedir(c)
+
+
+def hybrid(conn, prompt: str, project: str, skip: set[str], cfg) -> list[dict]:
+    """关键词 + 向量混合检索（跨项目，本项目和地图相关项目加权），给"之前/上次"这类提问用。
+    相关度门槛放低：口语提问和笔记标题字面重合少；但不要提问原话（p），只要笔记、总结、记忆文件。"""
+    _add_optional_paths()
+    from knotcord.search import api
+    q = prompt.strip()[:int(cfg.get("recall.query_chars", 300))]
+    terms = query_terms(q, project or "")
+    out: list[dict] = []
+    for rank, line in enumerate(api.search(conn, q, current_project=project, limit=15).splitlines()):
+        parts = line.split(" ", 4)
+        key = parts[0] if parts else ""
+        if not key or key[0] not in "nusm" or key in skip:
+            continue
+        score, _cov, best = relevance(terms, line, "")
+        if rank >= 3 and (score < float(cfg.get("recall.cue_min_score", 2.5)) or best < 2):
+            continue  # 前三名靠混合排序本身就算数，后面的要有字面重合
+        # 行格式：编号 日期 项目 类型 标题 → 去掉项目以外照抄；跨项目的保留项目名
+        out.append({"key": key, "score": 100.0 - rank, "ts": 0, "line": line[:_LINE_TITLE + 30]})
+        if len(out) >= int(cfg.get("recall.cue_max_items", 4)):
+            break
     return out
 
 
@@ -277,7 +330,10 @@ def run(data: dict, cfg) -> str:
     sid = sid if isinstance(sid, str) else ""
     proj = _project.project_key(data.get("cwd") or "")
     scope = None if cfg.get("recall.cross_project", False) else proj
-    deadline = time.monotonic() + int(cfg.get("recall.timeout_ms", 600)) / 1000.0
+    cue = has_cue(prompt) and cfg.get("recall.cue", True)
+    # 走向量要读全部向量、加载模型，给到 1.8 秒（hook 自杀定时器 2.5 秒）
+    ms = int(cfg.get("recall.cue_timeout_ms", 1800)) if cue else int(cfg.get("recall.timeout_ms", 600))
+    deadline = time.monotonic() + ms / 1000.0
     try:
         conn = _db.connect(readonly=True, busy_timeout_ms=200)
     except FileNotFoundError:
@@ -287,7 +343,17 @@ def run(data: dict, cfg) -> str:
         conn.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 20000)
         injected = {m.group(1).lower() + m.group(2)
                     for m in _ID_IN_INJECT.finditer(_db.kv_get(conn, f"inject:{proj}", "") or "")}
-        items = find(conn, prompt, scope, seen | injected, cfg)
+        skip = seen | injected
+        items = []
+        if cue:
+            try:
+                items = hybrid(conn, prompt, proj, skip, cfg)
+            except sqlite3.Error:
+                raise
+            except Exception:
+                items = []  # 向量依赖缺失等：退回只走关键词
+        have = {it["key"] for it in items}
+        items += [it for it in find(conn, prompt, scope, skip, cfg) if it["key"] not in have]
         text, shown = render(items, proj, cfg)
     except sqlite3.Error:
         return ""  # 超时被打断、库忙、库坏：一律当没找到，不报错

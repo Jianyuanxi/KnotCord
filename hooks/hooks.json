@@ -40,6 +40,26 @@
         ]
       }
     ],
+    "PreToolUse": [
+      {
+        "matcher": "Read|Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python",
+            "args": [
+              "-I",
+              "-S",
+              "-X",
+              "utf8",
+              "${CLAUDE_PLUGIN_ROOT}/knotcord/hooks/entry.py",
+              "pre-tool"
+            ],
+            "timeout": 2
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [
